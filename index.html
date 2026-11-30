@@ -27,7 +27,7 @@ main{max-width:1050px;margin:auto;padding:15px 13px 90px}
 <header><div class="top"><div><div class="brand">🌱 POKÉDEX <em>LIFE</em></div><div class="subtitle">NATIONAL POKÉDEX · FIELD GUIDE</div></div></div></header>
 <main>
 <section class="hero"><h1>전국의 포켓몬을<br>한눈에 살펴보세요</h1><p>이름이나 전국도감 번호로 검색하고, 포켓몬의 생태와 진화·기술을 살펴보세요.</p><div class="mascot">🌳</div></section>
-<div class="searchrow"><input id="search" class="search" placeholder="한글·영문 이름 또는 전국도감 번호 검색"><button class="btn" id="searchBtn">찾기</button></div>
+<div class="searchrow"><input id="search" class="search" placeholder="이름·번호·메가진화·다이맥스·거다이맥스 검색"><button class="btn" id="searchBtn">찾기</button></div>
 <div class="chips" id="gens"></div><div class="chips" id="types"></div>
 <div class="sectionhead"><h2 id="listTitle">전국도감</h2><span class="count" id="count">불러오는 중…</span></div>
 <div class="grid" id="grid"><div class="loading">🍃 도감 페이지를 넘기는 중…</div></div>
@@ -73,6 +73,31 @@ async function loadMoveNames(){
 }
 function moveIdFromUrl(url){const m=String(url).match(/\/(\d+)\/?$/);return m?Number(m[1]):0}
 function moveName(move){return moveNamesKo[move.id]||move.name.replaceAll('-',' ')}
+
+let specialFormsPromise=null;
+function normSearch(v){return String(v||'').toLocaleLowerCase('ko-KR').replace(/[\s._-]+/g,'')}
+async function loadSpecialForms(){
+ if(specialFormsPromise)return specialFormsPromise;
+ specialFormsPromise=(async()=>{
+  const list=await get(API+'/pokemon-form?limit=2000');
+  const candidates=list.results.filter(x=>/(mega|gmax|gigantamax)/i.test(x.name));
+  const found=await Promise.all(candidates.map(async item=>{
+   try{
+    const f=await get(item.url);
+    const pokemon=await get(f.pokemon.url);
+    const speciesId=Number((pokemon.species.url.match(/\/(\d+)\/?$/)||[])[1]);
+    if(!speciesId)return null;
+    const mega=!!f.is_mega||/mega/i.test(f.name);
+    const gmax=/gmax|gigantamax/i.test(f.name);
+    if(!mega&&!gmax)return null;
+    return {dexId:speciesId,name:f.name,pokemonName:f.pokemon.name,mega,gmax,image:f.sprites?.front_default||f.sprites?.front_shiny||pokemon.sprites?.other?.['official-artwork']?.front_default||pokemon.sprites?.front_default||''};
+   }catch(e){return null}
+  }));
+  return found.filter(Boolean);
+ })();
+ return specialFormsPromise;
+}
+
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function imgUrl(p){return p.sprites?.other?.['official-artwork']?.front_default||p.sprites?.front_default||''}
 function typesHTML(ts){return (ts||[]).map(t=>{let n=t.type?.name||t;return `<span class="type">${typeNames[n]||n}</span>`}).join('')}
@@ -91,11 +116,49 @@ async function apply(){let [_,lo,hi]=genRanges[gen];let pool=all.filter(p=>(!gen
 async function render(){
  $('listTitle').textContent=(type?typeNames[type]+' 타입 · ':'')+(genRanges[gen][0]==='전체'?'전국도감':genRanges[gen][0]+' 도감');$('count').textContent=`${filtered.length.toLocaleString()}마리`;$('page').textContent=`${page+1} / ${Math.max(1,Math.ceil(filtered.length/perPage))}`;$('prev').disabled=page===0;$('next').disabled=(page+1)*perPage>=filtered.length;
  const slice=filtered.slice(page*perPage,(page+1)*perPage);$('grid').innerHTML='<div class="loading">🌱 친구들을 만나러 가는 중…</div>';
- const data=await Promise.all(slice.map(async p=>{try{let d=await get(p.url);p._types=d.types.map(t=>t.type.name);p._img=imgUrl(d);return p}catch{return p}}));
- $('grid').innerHTML=data.map(p=>`<article class="card" data-id="${p.id}"><div class="num">NO. ${pad(p.id)}</div><img loading="lazy" src="${p._img||''}" alt=""><div class="name">${pname(p.name)}</div><div class="types">${typesHTML(p._types||[])}</div></article>`).join('')||'<div class="empty">아직 이곳에는 친구가 없어요.</div>';
+ const data=await Promise.all(slice.map(async p=>{try{let d=await get(p.url);p._types=d.types.map(t=>t.type.name);p._img=p._specialImg||imgUrl(d);return p}catch{return p}}));
+ $('grid').innerHTML=data.map(p=>`<article class="card" data-id="${p.id}"><div class="num">NO. ${pad(p.id)}</div><img loading="lazy" src="${p._img||''}" alt=""><div class="name">${pname(p.name)}</div>${p._specialLabel?`<div class="badge">${esc(p._specialLabel)} · ${esc(p._specialName||'')}</div>`:''}<div class="types">${typesHTML(p._types||[])}</div></article>`).join('')||'<div class="empty">아직 이곳에는 친구가 없어요.</div>';
  $('grid').onclick=e=>{let c=e.target.closest('[data-id]');if(c)openDetail(+c.dataset.id)};
 }
-async function search(){const q=$('search').value.trim().toLocaleLowerCase('ko-KR');if(!q){apply();return}gen=0;type='';document.querySelectorAll('[data-gen]').forEach((x,i)=>x.classList.toggle('active',i===0));document.querySelectorAll('[data-type]').forEach((x,i)=>x.classList.toggle('active',i===0));if(/^\d+$/.test(q)){const id=Number(q);filtered=all.filter(p=>p.id===id);page=0;render();return}const matches=all.filter(p=>p.name.toLowerCase().includes(q)||((koNames[p.name]||'').toLocaleLowerCase('ko-KR').includes(q)));filtered=matches;page=0;render()}
+async function search(){
+ const q=$('search').value.trim().toLocaleLowerCase('ko-KR');
+ if(!q){$('listTitle').textContent='전국도감';apply();return}
+ gen=0;type='';document.querySelectorAll('[data-gen]').forEach((x,i)=>x.classList.toggle('active',i===0));document.querySelectorAll('[data-type]').forEach((x,i)=>x.classList.toggle('active',i===0));
+ if(/^\d+$/.test(q)){const id=Number(q);filtered=all.filter(p=>p.id===id);page=0;render();return}
+ const mega=/메가|mega/i.test(q),gmax=/거다이맥스|gigantamax|gmax/i.test(q),dynamax=/다이맥스|dynamax/i.test(q)&&!gmax;
+ if(mega||gmax){
+  $('grid').innerHTML='<div class="loading">✨ 특수한 모습을 찾는 중…</div>';
+  try{
+   const catalog=await loadSpecialForms();
+   let term=q.replace(/메가진화|메가|megaevolution|mega|거다이맥스|gigantamax|gmax/gi,'').trim();
+   const needle=normSearch(term);
+   const matches=catalog.filter(f=>(mega?f.mega:f.gmax)).filter(f=>{
+    if(!needle)return true;
+    const base=all.find(p=>p.id===f.dexId),baseKo=normSearch(koNames[base?.name]||'');
+    const baseNeedle=needle.replace(/[xy]$/,'');
+    const wantsX=/x$/i.test(term),wantsY=/y$/i.test(term);
+    if((wantsX||wantsY)&&!normSearch(f.pokemonName).endsWith(wantsX?'x':'y'))return false;
+    return normSearch(f.pokemonName).includes(needle)||normSearch(f.name).includes(needle)||baseKo.includes(needle)||(baseNeedle&&baseKo.includes(baseNeedle));
+   });
+   filtered=matches.map(f=>{const base=all.find(p=>p.id===f.dexId);return base?{...base,_specialImg:f.image,_specialLabel:f.mega?'메가진화':'거다이맥스',_specialName:f.pokemonName.replaceAll('-',' ')}:null}).filter(Boolean);
+   $('listTitle').textContent=mega?'메가진화 도감':'거다이맥스 도감';
+   page=0;render();
+  }catch(e){$('listTitle').textContent='특수 형태 검색';$('grid').innerHTML='<div class="empty">특수 형태 정보를 불러오지 못했어요. 인터넷 연결 후 다시 시도해 주세요.</div>'}
+  return;
+ }
+ if(dynamax){
+  const term=q.replace(/다이맥스|dynamax/gi,'').trim();
+  if(!term){
+   $('listTitle').textContent='다이맥스 안내';$('count').textContent='';$('page').textContent='—';$('prev').disabled=true;$('next').disabled=true;
+   $('grid').innerHTML='<div class="panel" style="grid-column:1/-1"><h3>⚡ 다이맥스는 별도 진화 폼이 아니에요</h3><p class="desc">다이맥스는 배틀 중 포켓몬의 크기와 HP가 커지는 전투 시스템이에요. 거다이맥스는 일부 포켓몬만 가능한 전용 모습입니다.<br><br>특정 포켓몬을 찾으려면 <b>다이맥스 피카츄</b>처럼 이름을 함께 검색해 주세요. 전용 모습은 <b>거다이맥스</b>로 검색할 수 있어요.</p></div>';
+   return;
+  }
+  const needle=normSearch(term);
+  filtered=all.filter(p=>normSearch(p.name).includes(needle)||normSearch(koNames[p.name]||'').includes(needle)).map(p=>({...p,_specialLabel:'다이맥스 전투 형태',_specialName:'게임 내 사용 가능 여부는 버전별 확인 필요'}));
+  $('listTitle').textContent='다이맥스 포켓몬 검색';page=0;render();return;
+ }
+ const matches=all.filter(p=>p.name.toLowerCase().includes(q)||((koNames[p.name]||'').toLocaleLowerCase('ko-KR').includes(q)));filtered=matches;page=0;render()
+}
 async function openDetail(id){
  $('overlay').classList.add('show');$('detail').innerHTML='<div class="loading">✨ 관찰 기록을 정리하는 중…</div>';
  try{
@@ -107,6 +170,7 @@ async function openDetail(id){
  const evoHTML=await Promise.all(chain.map(async n=>{try{let x=await get(API+'/pokemon/'+n.name);let cond=n.details?.[0];let how=cond?(cond.trigger.name==='level-up'?'레벨 '+(cond.min_level||'업')+' 진화':cond.trigger.name==='use-item'?'아이템: '+(cond.item?.name||'사용'):cond.trigger.name==='trade'?'교환 진화':cond.trigger.name):'기본 형태';return `<div class="evoitem"><img src="${imgUrl(x)}"><b>${pname(n.name)}</b><span class="muted" style="font-size:9px">${how}</span></div>`}catch{return ''}}));
  const moves=p.moves.map(m=>{let d=m.version_group_details.filter(x=>x.move_learn_method.name==='level-up').sort((a,b)=>a.level_learned_at-b.level_learned_at)[0]||m.version_group_details[0];return {name:m.move.name,method:d?.move_learn_method.name||'—',level:d?.level_learned_at??null,url:m.move.url}}).sort((a,b)=>(a.level??999)-(b.level??999));
  const forms=await Promise.all(s.varieties.map(async v=>{try{let x=await get(API+'/pokemon/'+v.pokemon.name);return {name:v.pokemon.name,img:imgUrl(x),is_default:v.is_default}}catch{return null}}));
+ const specialForms=await loadSpecialForms().then(a=>a.filter(f=>f.dexId===id)).catch(()=>[]);
  const habitats=s.habitat?.name||'공식 서식지 정보 없음',shape=s.shape?.name||'정보 없음';
  $('detail').innerHTML=`<div class="detailhero"><img src="${imgUrl(p)}"><div><div class="dexnum">NATIONAL DEX #${pad(id)}</div><h2>${ko}</h2><div class="types">${typesHTML(p.types)}</div><p class="muted" style="font-size:11px">${s.genera?.find(x=>x.language.name==='ko')?.genus||'포켓몬'}</p></div></div>
  <div class="tabs">${['생태','능력치','진화','기술','폼','카드'].map(t=>`<button class="tab ${t==='생태'?'active':''}" data-tab="${t}">${t}</button>`).join('')}</div><div id="tabcontent"></div>`;
@@ -115,7 +179,7 @@ async function openDetail(id){
  능력치:`<div class="panel"><h3>📊 종족값 (Base Stats)</h3>${stats.map(x=>`<div class="stat"><b>${x.n}</b><div class="bar"><i style="width:${Math.min(100,x.v/255*100)}%"></i></div><b>${x.v}</b></div>`).join('')}<div class="desc">종족값 합계: <b>${stats.reduce((a,b)=>a+b.v,0)}</b></div></div><div class="panel"><h3>🥚 번식·성장 데이터</h3><div class="facts"><div class="fact"><small>알 부화 카운터</small><b>${s.hatch_counter??'—'}</b></div><div class="fact"><small>기본 친밀도</small><b>${s.base_happiness}</b></div><div class="fact"><small>포획률</small><b>${s.capture_rate}</b></div><div class="fact"><small>기본 경험치</small><b>${p.base_experience??'—'}</b></div></div></div>`,
  진화:`<div class="panel"><h3>🌼 진화 계보와 조건</h3><div class="evo">${evoHTML.join('<span>→</span>')}</div><p class="desc">표시된 조건은 API의 진화 체인 데이터 기준입니다. 친밀도, 시간대, 장소, 아이템, 교환 등 복합 조건은 세부 조건 데이터에 따라 달라집니다.</p></div>`,
  기술:`<div class="panel"><h3>🪄 기술 습득 목록</h3><input class="search" id="moveSearch" placeholder="기술 이름 검색" style="width:100%;margin-bottom:8px"><div class="toggleline"><button class="smallbtn" data-mfilter="all">전체</button><button class="smallbtn" data-mfilter="level-up">레벨업</button><button class="smallbtn" data-mfilter="machine">기술머신</button><button class="smallbtn" data-mfilter="egg">교배기</button><button class="smallbtn" data-mfilter="tutor">기술 가르침</button></div><div id="movesList"></div><p class="desc">습득 방식은 포켓몬의 버전 그룹별로 달라집니다. 상세 기술 위력·명중률·PP·부가 효과는 기술을 선택해 조회하도록 확장할 수 있습니다.</p></div>`,
- 폼:`<div class="panel"><h3>🎨 형태와 모습</h3><div class="evo">${forms.filter(Boolean).map(f=>`<div class="evoitem"><img src="${f.img}"><b>${pname(f.name)}</b><span class="muted" style="font-size:9px">${f.is_default?'기본 형태':'다른 형태'}</span></div>`).join('')}</div><p class="desc">지역 폼, 메가진화, 거다이맥스 등은 별도 폼 데이터로 존재하는 경우 확인할 수 있습니다. 일부 특수 폼은 원본 포켓몬과 별도 항목으로 연결됩니다.</p></div>`,
+ 폼:`<div class="panel"><h3>🎨 형태와 모습</h3><div class="evo">${forms.filter(Boolean).map(f=>`<div class="evoitem"><img src="${f.img}"><b>${pname(f.name)}</b><span class="muted" style="font-size:9px">${f.is_default?'기본 형태':'다른 형태'}</span></div>`).join('')}${specialForms.map(f=>`<div class="evoitem"><img src="${f.image}"><b>${pname(p.name)}</b><span class="muted" style="font-size:9px">${f.mega?'메가진화':'거다이맥스'} · ${esc(f.pokemonName.replaceAll('-',' '))}</span></div>`).join('')}</div><div class="desc">메가진화와 거다이맥스는 확인 가능한 전용 폼 이미지를 표시합니다. 다이맥스는 전투 중 적용되는 공통 시스템으로 별도 폼 이미지가 없습니다.</div></div>`,
  카드:`<div class="panel"><h3>🃏 포켓몬 카드 도감</h3><p class="desc">이 포켓몬이 등장하는 실물 포켓몬 카드 이미지를 모아 보여줍니다. 한국어 카드 데이터가 없는 경우 영어 카드로 자동 전환합니다.</p><div id="pokemonCards"><div class="loading">카드 이미지를 찾는 중…</div></div></div>`
  };
  function setTab(t){document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===t));$('tabcontent').innerHTML=content[t];if(t==='기술'){loadMoveNames().then(()=>renderMoves('all'))}if(t==='카드')loadPokemonCards(id,1,'en')}
